@@ -85,6 +85,8 @@ public class SecurityConfig {
                     // The website's visit records for the Sources report (bots and floods dropped there).
                     "/api/v1/public/visits",
                     "/api/v1/public/visits/**",
+                    // The website's server reports pages read by AI fetchers (bot and page only; key-checked when set).
+                    "/api/v1/public/ai-fetches",
                     "/api/v1/public/delivery/**",
                     // Public storefront browse/search/reviews — read-only, only
                     // ever returns published products (CatalogService's javadoc).

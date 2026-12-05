@@ -1,5 +1,6 @@
 package com.nbh.backend.analytics.traffic;
 
+import com.nbh.backend.analytics.traffic.TrafficDtos.AiReport;
 import com.nbh.backend.analytics.traffic.TrafficDtos.DropoffReport;
 import com.nbh.backend.analytics.traffic.TrafficDtos.SourcesReport;
 import com.nbh.backend.analytics.traffic.TrafficDtos.SpendRequest;
@@ -29,10 +30,21 @@ public class TrafficSourcesController {
 
     private final TrafficService traffic;
     private final ExitReasonService exitReasons;
+    private final AiFetchService aiFetches;
 
-    public TrafficSourcesController(TrafficService traffic, ExitReasonService exitReasons) {
+    public TrafficSourcesController(TrafficService traffic, ExitReasonService exitReasons, AiFetchService aiFetches) {
         this.traffic = traffic;
         this.exitReasons = exitReasons;
+        this.aiFetches = aiFetches;
+    }
+
+    /** Pages AI assistants read, and DIRECT visits that probably came from one (a likely match, not certain). */
+    @PreAuthorize("hasAuthority('PERM_ANALYTICS_VIEW')")
+    @GetMapping("/ai-reads")
+    public AiReport aiReads(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        LocalDate start = from.isBefore(to.minusDays(MAX_DAYS)) ? to.minusDays(MAX_DAYS) : from;
+        return aiFetches.report(start, to);
     }
 
     /** Where shoppers stop in checkout, per channel, with the reasons they gave when they left. */

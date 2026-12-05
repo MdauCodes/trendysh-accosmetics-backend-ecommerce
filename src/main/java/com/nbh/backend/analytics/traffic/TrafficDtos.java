@@ -21,7 +21,8 @@ public final class TrafficDtos {
             @Size(max = 200) String source,
             @Size(max = 200) String campaign,
             @Size(max = 1000) String landing,
-            @Size(max = 10) String device) {}
+            @Size(max = 10) String device,
+            @Size(max = 200) String referrer) {}
 
     /** The id is null when the visit was not kept (a bot, or too many from one address). */
     public record VisitResponse(UUID id) {}
@@ -69,6 +70,22 @@ public final class TrafficDtos {
     public record DropoffReasonRow(String channel, String step, String reason, long count) {}
 
     public record DropoffNote(Instant at, String channel, String step, String reason, String note) {}
+
+    /** Admin > Analytics > Sources, "AI assistants": what AI fetchers read, and DIRECT visits that probably followed. */
+    public record AiReport(LocalDate from, LocalDate to, boolean fetchLogging, List<AiBotRow> bots, List<AiPageRow> pages,
+                           long directVisits, List<AiProbableRow> probable, List<AiMatch> matches,
+                           List<ReferrerRow> referrers) {}
+
+    public record AiBotRow(String bot, String assistant, String kind, long reads, long pages, Instant lastAt) {}
+
+    public record AiPageRow(String path, String assistant, long liveReads, long otherReads, Instant lastAt) {}
+
+    /** DIRECT visits that landed on a page this assistant had read for someone just before: likely, not certain. */
+    public record AiProbableRow(String assistant, long visits, long orders) {}
+
+    public record AiMatch(Instant visitAt, String landing, String assistant, String bot, long minutesAfter) {}
+
+    public record ReferrerRow(String channel, String host, long visits) {}
 
     public record DropoffReport(List<DropoffFunnelRow> funnel, List<DropoffReasonRow> reasons, List<DropoffNote> notes) {}
 }

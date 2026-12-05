@@ -72,8 +72,8 @@ public class TrafficService {
         if (channel == null) return null;
         UUID id = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO site_visit (id, visitor, channel, source, campaign, landing, device, started_at)
-                VALUES (:id, :visitor, :channel, :source, :campaign, :landing, :device, :at)
+                INSERT INTO site_visit (id, visitor, channel, source, campaign, landing, device, referrer_host, started_at)
+                VALUES (:id, :visitor, :channel, :source, :campaign, :landing, :device, :referrer, :at)
                 """, new MapSqlParameterSource()
                 .addValue("id", id)
                 .addValue("visitor", request.visitor())
@@ -82,6 +82,7 @@ public class TrafficService {
                 .addValue("campaign", tidy(request.campaign(), 120))
                 .addValue("landing", landing(request.landing()))
                 .addValue("device", "phone".equals(request.device()) ? "phone" : "laptop")
+                .addValue("referrer", referrerHost(request.referrer()))
                 .addValue("at", Timestamp.from(Instant.now(clock))));
         return id;
     }
@@ -296,6 +297,18 @@ public class TrafficService {
         String v = value.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
         if (v.isEmpty()) return null;
         return v.length() > max ? v.substring(0, max) : v;
+    }
+
+    /**
+     * The site a visit came from, host only: "chatgpt.com", or an Android app's package. Anything that is not a bare
+     * host name (a path, a query, an address with someone's details in it) is dropped, so nothing personal is kept.
+     */
+    static String referrerHost(String value) {
+        if (value == null) return null;
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        if (v.startsWith("www.")) v = v.substring(4);
+        if (v.isEmpty() || v.length() > 120 || !v.matches("[a-z0-9][a-z0-9._-]*")) return null;
+        return v;
     }
 
     private static String tidyNote(String value) {
