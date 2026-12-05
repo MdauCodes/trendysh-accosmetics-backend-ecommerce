@@ -150,8 +150,9 @@ public class AiFetchService {
                 FROM site_visit v
                 JOIN LATERAL (
                     SELECT f.bot, f.at FROM ai_fetch f
-                    WHERE f.path = CASE WHEN v.landing IS NULL OR v.landing = '' THEN '/'
-                                        ELSE regexp_replace(v.landing, '(.)/+$', '\\1') END
+                    -- The landing page normalised like pagePath(): no ".html" or "/index.html", no closing slash.
+                    WHERE f.path = COALESCE(NULLIF(regexp_replace(regexp_replace(COALESCE(v.landing, ''),
+                                        '(/index)?\\.html$', ''), '(.)/+$', '\\1'), ''), '/')
                       AND f.bot IN (:live)
                       AND f.at <= v.started_at
                       AND f.at >= v.started_at - make_interval(secs => :window)
