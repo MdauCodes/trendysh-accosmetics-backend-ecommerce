@@ -22,6 +22,8 @@ class AiBotsTest {
         assertThat(AiBots.of("meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)").assistant())
                 .isEqualTo("meta-ai");
         assertThat(AiBots.of("meta-externalagent/1.1").kind()).isEqualTo(AiBots.Kind.TRAINING);
+        assertThat(AiBots.of("Mozilla/5.0 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))").kind())
+                .isEqualTo(AiBots.Kind.SEARCH);
         assertThat(AiBots.of("Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)").name()).isEqualTo("Bytespider");
         assertThat(AiBots.of("Mozilla/5.0 (Macintosh) Safari/605.1.15 (Applebot/0.1)").assistant()).isEqualTo("apple");
         assertThat(AiBots.of("DuckAssistBot/1.2").kind()).isEqualTo(AiBots.Kind.LIVE);

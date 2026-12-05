@@ -28,6 +28,7 @@ public final class AiBots {
             rule("claudebot", "ClaudeBot", "claude", Kind.TRAINING),
             rule("meta-externalfetcher", "Meta-ExternalFetcher", "meta-ai", Kind.LIVE),
             rule("meta-externalagent", "Meta-ExternalAgent", "meta-ai", Kind.TRAINING),
+            rule("meta-webindexer", "Meta-WebIndexer", "meta-ai", Kind.SEARCH),
             rule("facebookbot", "FacebookBot", "meta-ai", Kind.TRAINING),
             rule("mistralai-user", "MistralAI-User", "mistral", Kind.LIVE),
             rule("duckassistbot", "DuckAssistBot", "duckduckgo", Kind.LIVE),
