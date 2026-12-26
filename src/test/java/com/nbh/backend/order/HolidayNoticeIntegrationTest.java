@@ -218,6 +218,33 @@ class HolidayNoticeIntegrationTest {
         verifyNoInteractions(emailSender);
     }
 
+    /** After the hold the stock may be sold, and a rejected claim means money may already be with the shop. */
+    @Test
+    void aLapsedHoldOrARejectedClaimIsNeverGivenThePaybill() throws Exception {
+        String lapsedEmail = TestContacts.email();
+        Placed lapsed = placeOrder(lapsedEmail);
+        jdbc.update("UPDATE payment_record SET expires_at = now() - interval '1 minute' WHERE payment_reference = ?",
+                lapsed.reference());
+        String rejectedEmail = TestContacts.email();
+        Placed rejected = placeOrder(rejectedEmail);
+        mvc.perform(post("/api/v1/payments/pay/" + rejected.orderNo() + "/claim")
+                .param("ref", rejected.reference()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"transactionCode\":\"QR" + UUID.randomUUID().toString().replace("-", "").substring(0, 9)
+                        .toUpperCase() + "\",\"amount\":1000}")).andReturn();
+        assertThat(jdbc.update("UPDATE payment_claim SET status = 'REJECTED' WHERE payment_record_id = "
+                + "(SELECT id FROM payment_record WHERE payment_reference = ?)", rejected.reference())).isEqualTo(1);
+        reset(emailSender);
+
+        JsonNode preview = preview();
+        assertThat(preview.get("lapsed").asInt()).isEqualTo(1);
+        assertThat(preview.get("rejected").asInt()).isEqualTo(1);
+        assertThat(preview.get("unpaid").asInt()).isZero();
+        okStaff(post(BASE + "/send").param("expectedCustomers", "2").param("since", since));
+
+        assertThat(textSentTo(lapsedEmail)).contains("wait before paying").doesNotContain("Paybill");
+        assertThat(textSentTo(rejectedEmail)).contains("check your payment with you").doesNotContain("Paybill", "Not paid");
+    }
+
     @Test
     void theTestSendGoesToOneAddressAndRecordsNothing() throws Exception {
         int before = jdbc.queryForObject("SELECT count(*) FROM holiday_notice_sent", Integer.class);

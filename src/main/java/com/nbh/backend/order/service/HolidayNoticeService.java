@@ -28,6 +28,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -51,9 +52,13 @@ public class HolidayNoticeService {
     private static final List<OrderStatus> WAITING =
             List.of(OrderStatus.PENDING_PAYMENT, OrderStatus.PAID, OrderStatus.PICKING, OrderStatus.READY);
     private static final Duration DEFAULT_LOOK_BACK = Duration.ofDays(5);
-    private static final String HEADLINE = "Your order is safe with us";
+    private static final String HEADLINE = "We have your order";
 
-    private enum Kind { UNPAID, CLAIMED, PAID }
+    /**
+     * UNPAID still has its stock held and may be asked to pay. LAPSED is unpaid with the hold over: its stock may have
+     * been sold, so it is never given the Paybill. REJECTED said they paid and staff could not match it.
+     */
+    private enum Kind { UNPAID, LAPSED, REJECTED, CLAIMED, PAID }
 
     /** One order as it appears in the email. Paybill, account and reference are only set for an unpaid one. */
     private record Waiting(String orderNo, BigDecimal total, Kind kind, String paybill, String account,
@@ -81,6 +86,7 @@ public class HolidayNoticeService {
     private final ShopClosures closures;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
+    private final Clock clock;
     private final TransactionTemplate transaction;
     private final TransactionTemplate readOnly;
     private final String frontendUrl;
@@ -93,6 +99,7 @@ public class HolidayNoticeService {
                                 ShopClosures closures,
                                 ApplicationEventPublisher events,
                                 JdbcTemplate jdbc,
+                                Clock clock,
                                 PlatformTransactionManager transactionManager,
                                 @Value("${app.frontend-url:http://localhost:5250}") String frontendUrl) {
         this.orderRepository = orderRepository;
@@ -103,6 +110,7 @@ public class HolidayNoticeService {
         this.closures = closures;
         this.events = events;
         this.jdbc = jdbc;
+        this.clock = clock;
         this.transaction = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
@@ -115,7 +123,8 @@ public class HolidayNoticeService {
         Audience audience = audience(closure, since);
         Message sample = sample(closure);
         return new Preview(noticeKey(closure), closure.reopenDay(), audience.unsent().size(), audience.orders(),
-                audience.count(Kind.UNPAID), audience.count(Kind.CLAIMED), audience.count(Kind.PAID),
+                audience.count(Kind.UNPAID), audience.count(Kind.LAPSED),
+                audience.count(Kind.REJECTED), audience.count(Kind.CLAIMED), audience.count(Kind.PAID),
                 audience.alreadySent(), audience.withoutEmail(), sample.subject(), sample.text());
     }
 
@@ -214,17 +223,24 @@ public class HolidayNoticeService {
         if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
             return new Waiting(orderNo, total, Kind.PAID, null, null, null, null);
         }
-        if (claimRepository.findByOrderIdNewestFirst(order.getId()).stream()
-                .anyMatch(c -> c.getStatus() == PaymentClaim.ClaimStatus.PENDING)) {
+        List<PaymentRecord> payments = paymentRecordRepository.findByOrderId(order.getId());
+        if (payments.stream().anyMatch(p -> p.getStatus() == PaymentRecord.PaymentStatus.SUCCESS)) {
+            return new Waiting(orderNo, total, Kind.PAID, null, null, null, null);
+        }
+        List<PaymentClaim> claims = claimRepository.findByOrderIdNewestFirst(order.getId());
+        if (claims.stream().anyMatch(c -> c.getStatus() == PaymentClaim.ClaimStatus.PENDING)) {
             return new Waiting(orderNo, total, Kind.CLAIMED, null, null, null, null);
         }
-        PaymentRecord payment = paymentRecordRepository.findByOrderId(order.getId()).stream()
+        if (!claims.isEmpty()) {
+            return new Waiting(orderNo, total, Kind.REJECTED, null, null, null, null);
+        }
+        PaymentRecord payment = payments.stream()
                 .filter(p -> p.getPaymentReference() != null
                         && (p.getStatus() == PaymentRecord.PaymentStatus.INITIATED
                             || p.getStatus() == PaymentRecord.PaymentStatus.PENDING))
                 .findFirst().orElse(null);
-        if (payment == null) {
-            return new Waiting(orderNo, total, Kind.UNPAID, null, null, total, null);
+        if (payment == null || payment.getExpiresAt() == null || !payment.getExpiresAt().isAfter(Instant.now(clock))) {
+            return new Waiting(orderNo, total, Kind.LAPSED, null, null, null, null);
         }
         PaymentInstructionsDto instructions = instructionsService.build(payment);
         PaymentInstructionsDto.Paybill paybill = instructions.paybill();
@@ -243,13 +259,15 @@ public class HolidayNoticeService {
         return message(closure, "there", List.of(
                 new Waiting("SO-TEST-1", amount, Kind.UNPAID, paybill, account, amount, "TEST"),
                 new Waiting("SO-TEST-2", amount, Kind.CLAIMED, null, null, null, null),
-                new Waiting("SO-TEST-3", amount, Kind.PAID, null, null, null, null)));
+                new Waiting("SO-TEST-3", amount, Kind.PAID, null, null, null, null),
+                new Waiting("SO-TEST-4", amount, Kind.LAPSED, null, null, null, null),
+                new Waiting("SO-TEST-5", amount, Kind.REJECTED, null, null, null, null)));
     }
 
     private Message message(Closure closure, String firstName, List<Waiting> orders) {
-        String subject = "Your Trendysh order is safe: we're back on " + closure.reopenDay();
+        String subject = "Your Trendysh order: we're back on " + closure.reopenDay();
         String intro = "Thank you for ordering from Trendysh over the holidays. Our shops are closed for " + closure.reason()
-                + ", and your order is safe with us. We will attend to it first thing on " + closure.reopenDay() + ".";
+                + ", and we have your order. We will attend to it on " + closure.reopenDay() + ".";
         String note = "Questions? Call or WhatsApp us on " + settings.supportWhatsapp() + ".";
 
         List<Line> lines = new ArrayList<>();
@@ -258,7 +276,12 @@ public class HolidayNoticeService {
         for (Waiting order : orders) {
             String line = order.orderNo() + ": " + statusLine(closure, order);
             lines.add(new Line(line, OrderEmailService.ksh(order.total())));
-            text.append(line).append("\n  Total ").append(OrderEmailService.ksh(order.total())).append("\n\n");
+            text.append(line);
+            // A bare web address reads badly in the designed email, which has its button; the plain text needs it.
+            if (order.kind() == Kind.UNPAID) {
+                text.append(" ").append(trackLink(order));
+            }
+            text.append("\n  Total ").append(OrderEmailService.ksh(order.total())).append("\n\n");
         }
         // One button: the first order still to be paid, otherwise the first order.
         Waiting first = orders.stream().filter(o -> o.kind() == Kind.UNPAID).findFirst().orElse(orders.get(0));
@@ -275,11 +298,15 @@ public class HolidayNoticeService {
             case PAID -> "Paid, thank you.";
             case CLAIMED -> "We have your note that you paid. We'll confirm it on " + closure.reopenDay()
                     + ", no need to pay again.";
+            case LAPSED -> "Not paid yet. Please wait before paying: on " + closure.reopenDay()
+                    + " we'll check your items are still in stock and tell you how to pay. Already paid? Call or WhatsApp us, "
+                    + "and don't pay again.";
+            case REJECTED -> "We need to check your payment with you. Please call or WhatsApp us, and don't pay again.";
             case UNPAID -> (order.paybill() == null
                     ? "Not paid yet: amount " + OrderEmailService.ksh(order.amount())
                     : "Not paid yet: Paybill " + order.paybill() + ", account " + order.account()
                             + ", amount " + OrderEmailService.ksh(order.amount()))
-                    + ". " + trackLink(order);
+                    + ". Already paid? Open your order and press \"I have paid\". Don't pay again.";
         };
     }
 
