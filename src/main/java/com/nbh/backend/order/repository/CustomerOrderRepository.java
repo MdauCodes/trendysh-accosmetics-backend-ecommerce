@@ -40,6 +40,14 @@ public interface CustomerOrderRepository extends JpaRepository<CustomerOrder, UU
     @EntityGraph(attributePaths = {"items", "items.variant", "items.variant.product"})
     Optional<CustomerOrder> findById(UUID id);
 
+    /**
+     * Real orders in these states made since {@code since}, oldest first (the holiday notice). {@code placedAt} is only
+     * set once an order is paid, so an unpaid one counts from when it was created.
+     */
+    @Query("select o from CustomerOrder o where o.isMockData = false and o.status in :statuses "
+            + "and coalesce(o.placedAt, o.createdAt) >= :since order by o.createdAt asc")
+    List<CustomerOrder> findWaitingSince(@Param("statuses") Collection<OrderStatus> statuses, @Param("since") Instant since);
+
     /** Orders nobody has stopped the new-order ring for, oldest first. */
     @Query("select o from CustomerOrder o where o.alertAcknowledgedAt is null order by o.createdAt asc")
     List<CustomerOrder> unacknowledgedAlerts(org.springframework.data.domain.Pageable page);
