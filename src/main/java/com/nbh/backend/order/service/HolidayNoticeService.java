@@ -12,13 +12,11 @@ import com.nbh.backend.order.dto.HolidayNoticeDtos.SendResult;
 import com.nbh.backend.order.entity.CustomerOrder;
 import com.nbh.backend.order.entity.OrderStatus;
 import com.nbh.backend.order.repository.CustomerOrderRepository;
-import com.nbh.backend.payment.dto.PaymentInstructionsDto;
 import com.nbh.backend.payment.entity.PaymentClaim;
 import com.nbh.backend.payment.entity.PaymentRecord;
 import com.nbh.backend.payment.repository.PaymentClaimRepository;
 import com.nbh.backend.payment.repository.PaymentRecordRepository;
 import com.nbh.backend.payment.service.BankPaymentSettings;
-import com.nbh.backend.payment.service.PaymentInstructionsService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -43,7 +41,8 @@ import java.util.Set;
 /**
  * The one-off "your order is safe" notice, sent by staff during a shop closure to customers whose orders are still
  * waiting: one email per address, and never twice for the same closure ({@code holiday_notice_sent}).
- * Only counts and order numbers are logged.
+ * Everyone gets the same words (owner, 26 Dec 2026): the order is prepared when the shops reopen, someone will reach out,
+ * and they can reach us too. It never mentions payment. Only counts and order numbers are logged.
  */
 @Slf4j
 @Service
@@ -54,15 +53,10 @@ public class HolidayNoticeService {
     private static final Duration DEFAULT_LOOK_BACK = Duration.ofDays(5);
     private static final String HEADLINE = "We have your order";
 
-    /**
-     * UNPAID still has its stock held and may be asked to pay. LAPSED is unpaid with the hold over: its stock may have
-     * been sold, so it is never given the Paybill. REJECTED said they paid and staff could not match it.
-     */
+    /** For the staff's counts only. LAPSED is unpaid with the stock hold over; REJECTED said they paid, not matched. */
     private enum Kind { UNPAID, LAPSED, REJECTED, CLAIMED, PAID }
 
-    /** One order as it appears in the email. Paybill, account and reference are only set for an unpaid one. */
-    private record Waiting(String orderNo, BigDecimal total, Kind kind, String paybill, String account,
-                           BigDecimal amount, String reference) {}
+    private record Waiting(String orderNo, BigDecimal total, Kind kind) {}
 
     private record Customer(String email, String firstName, List<Waiting> orders) {}
 
@@ -81,7 +75,6 @@ public class HolidayNoticeService {
     private final CustomerOrderRepository orderRepository;
     private final PaymentRecordRepository paymentRecordRepository;
     private final PaymentClaimRepository claimRepository;
-    private final PaymentInstructionsService instructionsService;
     private final BankPaymentSettings settings;
     private final ShopClosures closures;
     private final ApplicationEventPublisher events;
@@ -94,7 +87,6 @@ public class HolidayNoticeService {
     public HolidayNoticeService(CustomerOrderRepository orderRepository,
                                 PaymentRecordRepository paymentRecordRepository,
                                 PaymentClaimRepository claimRepository,
-                                PaymentInstructionsService instructionsService,
                                 BankPaymentSettings settings,
                                 ShopClosures closures,
                                 ApplicationEventPublisher events,
@@ -105,7 +97,6 @@ public class HolidayNoticeService {
         this.orderRepository = orderRepository;
         this.paymentRecordRepository = paymentRecordRepository;
         this.claimRepository = claimRepository;
-        this.instructionsService = instructionsService;
         this.settings = settings;
         this.closures = closures;
         this.events = events;
@@ -218,101 +209,53 @@ public class HolidayNoticeService {
     }
 
     private Waiting waiting(CustomerOrder order) {
-        String orderNo = order.getOrderNo();
-        BigDecimal total = order.getGrandTotal();
-        if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
-            return new Waiting(orderNo, total, Kind.PAID, null, null, null, null);
-        }
+        return new Waiting(order.getOrderNo(), order.getGrandTotal(), kind(order));
+    }
+
+    private Kind kind(CustomerOrder order) {
         List<PaymentRecord> payments = paymentRecordRepository.findByOrderId(order.getId());
-        if (payments.stream().anyMatch(p -> p.getStatus() == PaymentRecord.PaymentStatus.SUCCESS)) {
-            return new Waiting(orderNo, total, Kind.PAID, null, null, null, null);
+        if (order.getStatus() != OrderStatus.PENDING_PAYMENT
+                || payments.stream().anyMatch(p -> p.getStatus() == PaymentRecord.PaymentStatus.SUCCESS)) {
+            return Kind.PAID;
         }
         List<PaymentClaim> claims = claimRepository.findByOrderIdNewestFirst(order.getId());
-        if (claims.stream().anyMatch(c -> c.getStatus() == PaymentClaim.ClaimStatus.PENDING)) {
-            return new Waiting(orderNo, total, Kind.CLAIMED, null, null, null, null);
-        }
         if (!claims.isEmpty()) {
-            return new Waiting(orderNo, total, Kind.REJECTED, null, null, null, null);
+            return claims.stream().anyMatch(c -> c.getStatus() == PaymentClaim.ClaimStatus.PENDING)
+                    ? Kind.CLAIMED : Kind.REJECTED;
         }
-        PaymentRecord payment = payments.stream()
-                .filter(p -> p.getPaymentReference() != null
-                        && (p.getStatus() == PaymentRecord.PaymentStatus.INITIATED
-                            || p.getStatus() == PaymentRecord.PaymentStatus.PENDING))
-                .findFirst().orElse(null);
-        if (payment == null || payment.getExpiresAt() == null || !payment.getExpiresAt().isAfter(Instant.now(clock))) {
-            return new Waiting(orderNo, total, Kind.LAPSED, null, null, null, null);
-        }
-        PaymentInstructionsDto instructions = instructionsService.build(payment);
-        PaymentInstructionsDto.Paybill paybill = instructions.paybill();
-        return new Waiting(orderNo, total, Kind.UNPAID,
-                paybill == null ? null : paybill.paybillNumber(), paybill == null ? null : paybill.accountNumber(),
-                instructions.amount(), payment.getPaymentReference());
+        Instant now = Instant.now(clock);
+        return payments.stream().anyMatch(p -> p.getExpiresAt() != null && p.getExpiresAt().isAfter(now))
+                ? Kind.UNPAID : Kind.LAPSED;
     }
 
     // ---- words
 
     private Message sample(Closure closure) {
-        BigDecimal amount = new BigDecimal("1000");
-        String paybill = settings.paybillNumber().isBlank() ? null : settings.paybillNumber();
-        String account = paybill == null ? null
-                : settings.paybillAccountFor("Test Customer", "0700000000", "SO-TEST-1", "TEST");
-        return message(closure, "there", List.of(
-                new Waiting("SO-TEST-1", amount, Kind.UNPAID, paybill, account, amount, "TEST"),
-                new Waiting("SO-TEST-2", amount, Kind.CLAIMED, null, null, null, null),
-                new Waiting("SO-TEST-3", amount, Kind.PAID, null, null, null, null),
-                new Waiting("SO-TEST-4", amount, Kind.LAPSED, null, null, null, null),
-                new Waiting("SO-TEST-5", amount, Kind.REJECTED, null, null, null, null)));
+        return message(closure, "there", List.of(new Waiting("SO-TEST-1", new BigDecimal("1000"), Kind.LAPSED)));
     }
 
     private Message message(Closure closure, String firstName, List<Waiting> orders) {
+        boolean one = orders.size() == 1;
         String subject = "Your Trendysh order: we're back on " + closure.reopenDay();
-        String intro = "Thank you for ordering from Trendysh over the holidays. Our shops are closed for " + closure.reason()
-                + ", and we have your order. We will attend to it on " + closure.reopenDay() + ".";
-        String note = "Questions? Call or WhatsApp us on " + settings.supportWhatsapp() + ".";
+        String intro = "Thank you for ordering from Trendysh. Our shops are closed for " + closure.reason()
+                + ". We will prepare your " + (one ? "order" : "orders") + " on " + closure.reopenDay()
+                + ", and someone from our team will reach out to you.";
+        String note = "You can also reach us: call or WhatsApp " + settings.supportWhatsapp() + ".";
 
         List<Line> lines = new ArrayList<>();
-        StringBuilder text = new StringBuilder("Hi ").append(firstName).append(",\n\n")
-                .append(HEADLINE).append("\n\n").append(intro).append("\n\n");
+        StringBuilder text = new StringBuilder("Hi ").append(firstName).append(",\n\n").append(intro).append("\n\n");
         for (Waiting order : orders) {
-            String line = order.orderNo() + ": " + statusLine(closure, order);
-            lines.add(new Line(line, OrderEmailService.ksh(order.total())));
-            text.append(line);
-            // A bare web address reads badly in the designed email, which has its button; the plain text needs it.
-            if (order.kind() == Kind.UNPAID) {
-                text.append(" ").append(trackLink(order));
-            }
-            text.append("\n  Total ").append(OrderEmailService.ksh(order.total())).append("\n\n");
+            String line = "Order " + order.orderNo();
+            String total = OrderEmailService.ksh(order.total());
+            lines.add(new Line(line, total));
+            text.append(line).append("  ").append(total).append("\n");
         }
-        // One button: the first order still to be paid, otherwise the first order.
-        Waiting first = orders.stream().filter(o -> o.kind() == Kind.UNPAID).findFirst().orElse(orders.get(0));
-        String link = trackLink(first);
-        text.append("See your order:\n").append(link).append("\n\n").append(note).append("\n\nTrendysh Accosmetic");
+        String link = frontendUrl + "/track?order=" + orders.get(0).orderNo();
+        text.append("\nSee your order:\n").append(link).append("\n\n").append(note).append("\n\nTrendysh Accosmetic");
 
-        String html = EmailTemplates.orderMessage(frontendUrl + "/trendysh-logo.png", firstName, HEADLINE, intro,
-                List.of(), lines, null, null, "See my order", link, note);
+        String html = EmailTemplates.orderMessage(frontendUrl + "/trendysh-logo.png", firstName,
+                one ? HEADLINE : "We have your orders", intro, List.of(), lines, null, null, "See my order", link, note);
         return new Message(subject, text.toString(), html);
-    }
-
-    private String statusLine(Closure closure, Waiting order) {
-        return switch (order.kind()) {
-            case PAID -> "Paid, thank you.";
-            case CLAIMED -> "We have your note that you paid. We'll confirm it on " + closure.reopenDay()
-                    + ", no need to pay again.";
-            case LAPSED -> "Not paid yet. Please wait before paying: on " + closure.reopenDay()
-                    + " we'll check your items are still in stock and tell you how to pay. Already paid? Call or WhatsApp us, "
-                    + "and don't pay again.";
-            case REJECTED -> "We need to check your payment with you. Please call or WhatsApp us, and don't pay again.";
-            case UNPAID -> (order.paybill() == null
-                    ? "Not paid yet: amount " + OrderEmailService.ksh(order.amount())
-                    : "Not paid yet: Paybill " + order.paybill() + ", account " + order.account()
-                            + ", amount " + OrderEmailService.ksh(order.amount()))
-                    + ". Already paid? Open your order and press \"I have paid\". Don't pay again.";
-        };
-    }
-
-    private String trackLink(Waiting order) {
-        return frontendUrl + "/track?order=" + order.orderNo()
-                + (order.reference() == null ? "" : "&ref=" + order.reference());
     }
 
     private void publish(String to, Message message) {

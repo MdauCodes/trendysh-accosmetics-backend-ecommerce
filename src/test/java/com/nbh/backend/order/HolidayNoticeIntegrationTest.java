@@ -191,7 +191,7 @@ class HolidayNoticeIntegrationTest {
         assertThat(preview.get("claimed").asInt()).isEqualTo(1);
         assertThat(preview.get("paid").asInt()).isEqualTo(1);
         assertThat(preview.get("ordersWithoutEmail").toString()).contains(noEmail.orderNo());
-        assertThat(preview.get("sampleText").asText()).contains("Hi there,", "SO-TEST-1", "SO-TEST-2", "SO-TEST-3");
+        assertThat(preview.get("sampleText").asText()).contains("Hi there,", "SO-TEST-1");
         assertThat(preview.toString()).doesNotContain("@");
 
         MvcResult wrong = mvc.perform(post(BASE + "/send").param("expectedCustomers", "2").param("since", since)
@@ -201,10 +201,10 @@ class HolidayNoticeIntegrationTest {
 
         JsonNode sent = okStaff(post(BASE + "/send").param("expectedCustomers", "3").param("since", since));
         assertThat(sent.get("customers").asInt()).isEqualTo(3);
-        assertThat(textSentTo(unpaid)).contains("Hi Njeri,", first.orderNo(), second.orderNo(), "Paybill 400200",
-                "&ref=" + first.reference(), "&ref=" + second.reference());
-        assertThat(textSentTo(claimedEmail)).contains("no need to pay again").doesNotContain("Paybill");
-        assertThat(textSentTo(paidEmail)).contains("Paid, thank you.").doesNotContain("Paybill");
+        assertThat(textSentTo(unpaid)).contains("Hi Njeri,", first.orderNo(), second.orderNo(), "We will prepare your orders on ",
+                "someone from our team will reach out to you", "You can also reach us").doesNotContain("Paybill", "paid");
+        assertThat(textSentTo(claimedEmail)).contains("We will prepare your order on ").doesNotContain("Paybill", "paid");
+        assertThat(textSentTo(paidEmail)).contains("We will prepare your order on ").doesNotContain("Paybill", "paid");
         for (String skipped : new String[] {delivered, cancelled, mock}) {
             verify(emailSender, never()).send(eq(skipped), anyString(), anyString(), anyString());
         }
@@ -218,9 +218,8 @@ class HolidayNoticeIntegrationTest {
         verifyNoInteractions(emailSender);
     }
 
-    /** After the hold the stock may be sold, and a rejected claim means money may already be with the shop. */
     @Test
-    void aLapsedHoldOrARejectedClaimIsNeverGivenThePaybill() throws Exception {
+    void aLapsedHoldAndARejectedClaimAreCountedAndGetTheSameWords() throws Exception {
         String lapsedEmail = TestContacts.email();
         Placed lapsed = placeOrder(lapsedEmail);
         jdbc.update("UPDATE payment_record SET expires_at = now() - interval '1 minute' WHERE payment_reference = ?",
@@ -241,8 +240,8 @@ class HolidayNoticeIntegrationTest {
         assertThat(preview.get("unpaid").asInt()).isZero();
         okStaff(post(BASE + "/send").param("expectedCustomers", "2").param("since", since));
 
-        assertThat(textSentTo(lapsedEmail)).contains("wait before paying").doesNotContain("Paybill");
-        assertThat(textSentTo(rejectedEmail)).contains("check your payment with you").doesNotContain("Paybill", "Not paid");
+        assertThat(textSentTo(lapsedEmail)).contains("We will prepare your order on ").doesNotContain("Paybill", "paid");
+        assertThat(textSentTo(rejectedEmail)).contains("We will prepare your order on ").doesNotContain("Paybill", "paid");
     }
 
     @Test
@@ -254,7 +253,7 @@ class HolidayNoticeIntegrationTest {
         okStaff(post(BASE + "/test").param("to", to));
 
         preview();
-        assertThat(textSentTo(to)).contains("SO-TEST-1", "SO-TEST-2", "SO-TEST-3", "Paybill 400200");
+        assertThat(textSentTo(to)).contains("SO-TEST-1").doesNotContain("Paybill");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM holiday_notice_sent", Integer.class)).isEqualTo(before);
     }
 }
