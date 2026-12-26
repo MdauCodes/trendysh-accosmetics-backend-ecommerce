@@ -26,6 +26,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +68,7 @@ class HolidayNoticeIntegrationTest {
     private String variantId;
     private String since;
     private String savedPaybill;
+    private final List<String> placedOrders = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -83,7 +86,14 @@ class HolidayNoticeIntegrationTest {
     }
 
     @AfterEach
-    void restorePaybill() {
+    void putTheSharedDatabaseBack() {
+        // The tests force statuses and the demo flag by SQL, leaving stock holds behind: other tests check the whole
+        // database for consistency and count demo orders.
+        for (String orderNo : placedOrders) {
+            jdbc.update("UPDATE customer_order SET status = 'PENDING_PAYMENT', is_mock_data = false WHERE order_no = ?",
+                    orderNo);
+        }
+        placedOrders.clear();
         var settings = paymentSettings.findFirstByOrderByCreatedAtAsc().orElseThrow();
         settings.setPaybillNumber(savedPaybill);
         paymentSettings.save(settings);
@@ -123,7 +133,10 @@ class HolidayNoticeIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
         assertThat(placed.getResponse().getStatus()).as(placed.getResponse().getContentAsString()).isEqualTo(200);
         String response = placed.getResponse().getContentAsString();
-        return new Placed(JsonPath.read(response, "$.order.orderNo"), JsonPath.read(response, "$.paymentInstructions.reference"));
+        Placed order = new Placed(JsonPath.read(response, "$.order.orderNo"),
+                JsonPath.read(response, "$.paymentInstructions.reference"));
+        placedOrders.add(order.orderNo());
+        return order;
     }
 
     private void status(Placed order, String status) {
