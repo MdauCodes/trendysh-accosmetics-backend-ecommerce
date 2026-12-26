@@ -4,6 +4,8 @@ import com.nbh.backend.common.email.EmailTemplates;
 import com.nbh.backend.common.email.EmailTemplates.Fact;
 import com.nbh.backend.common.email.EmailTemplates.Line;
 import com.nbh.backend.common.event.CustomerEmailRequestedEvent;
+import com.nbh.backend.common.hours.ShopClosures;
+import com.nbh.backend.common.hours.ShopClosures.Closure;
 import com.nbh.backend.order.entity.CustomerOrder;
 import com.nbh.backend.order.entity.CustomerOrderItem;
 import com.nbh.backend.order.entity.FulfilmentType;
@@ -51,17 +53,20 @@ public class OrderEmailService {
     private final PaymentRecordRepository paymentRecordRepository;
     private final PaymentInstructionsService instructionsService;
     private final ApplicationEventPublisher events;
+    private final ShopClosures closures;
     private final String frontendUrl;
 
     public OrderEmailService(CustomerOrderRepository orderRepository,
                              PaymentRecordRepository paymentRecordRepository,
                              PaymentInstructionsService instructionsService,
                              ApplicationEventPublisher events,
+                             ShopClosures closures,
                              @Value("${app.frontend-url:http://localhost:5250}") String frontendUrl) {
         this.orderRepository = orderRepository;
         this.paymentRecordRepository = paymentRecordRepository;
         this.instructionsService = instructionsService;
         this.events = events;
+        this.closures = closures;
         this.frontendUrl = frontendUrl.replaceAll("/+$", "");
     }
 
@@ -85,10 +90,19 @@ public class OrderEmailService {
                         : "We dispatch it as soon as your payment is confirmed. ")
                 + "Pay with M-PESA Paybill using the details below"
                 + (until == null ? "." : " by " + until + ".");
+        String subject = "Order " + order.getOrderNo() + " received: pay with M-PESA to get it prepared";
+        Closure closed = closures.current().orElse(null);
+        if (closed != null) {
+            intro = "Thank you for ordering from Trendysh. We've received your order. Our shops are closed for "
+                    + closed.reason() + ", and we will attend to your order on " + closed.reopenDay()
+                    + ". You can still pay now with M-PESA Paybill using the details below"
+                    + (until == null ? "." : " by " + until + ".");
+            subject = "Order " + order.getOrderNo() + " received: we'll attend to it on " + closed.reopenDay();
+        }
         List<Fact> facts = payFacts(instructions);
         String payLink = payLink(order, payment);
 
-        send(order, "Order " + order.getOrderNo() + " received: pay with M-PESA to get it prepared",
+        send(order, subject,
                 text(firstName, "We've received your order", intro, facts, order, "Follow your order and tell us once you've paid:", payLink,
                         "Questions? Call or WhatsApp us on " + instructions.supportWhatsapp() + "."),
                 EmailTemplates.orderMessage(logoUrl(), firstName, "We've received your order", intro, facts,
@@ -108,9 +122,16 @@ public class OrderEmailService {
         String firstName = firstName(order);
         String until = payment.getExpiresAt() == null ? null : CLOCK.format(payment.getExpiresAt());
 
+        String hold = until == null ? "" : "We're holding your items until " + until + ". ";
         String intro = "We're preparing your order " + order.getOrderNo() + ", and it goes out as soon as your payment is confirmed. "
-                + (until == null ? "" : "We're holding your items until " + until + ". ")
+                + hold
                 + "Pay with M-PESA Paybill using the details below. Already paid? Open your order and press \"I have paid\".";
+        Closure closed = closures.current().orElse(null);
+        if (closed != null) {
+            intro = "We've received your order " + order.getOrderNo() + ". Our shops are closed for " + closed.reason()
+                    + ", and we will attend to it on " + closed.reopenDay() + ". " + hold
+                    + "You can still pay now with M-PESA Paybill using the details below. Already paid? Open your order and press \"I have paid\".";
+        }
         List<Fact> facts = payFacts(instructions);
         String payLink = payLink(order, payment);
 
@@ -136,6 +157,16 @@ public class OrderEmailService {
                 : "We're getting it ready and will call you to arrange the delivery.";
         String intro = "Thank you! We've received your payment of " + ksh(order.getGrandTotal()) + " for order "
                 + order.getOrderNo() + ". " + next;
+        Closure closed = closures.current().orElse(null);
+        if (closed != null) {
+            intro = "Thank you! We've received your payment of " + ksh(order.getGrandTotal()) + " for order "
+                    + order.getOrderNo() + ". Our shops are closed for " + closed.reason()
+                    + ", so we will attend to your order on " + closed.reopenDay() + ". "
+                    + (order.getFulfilmentType() == FulfilmentType.PICKUP
+                            ? "We'll update your order page when it can be collected"
+                                    + (order.getDeliveryAddress() == null ? "." : " at " + order.getDeliveryAddress() + ".")
+                            : "We'll call you then to arrange the delivery.");
+        }
         String trackLink = frontendUrl + "/track?order=" + order.getOrderNo();
 
         send(order, "Payment received for order " + order.getOrderNo(),
@@ -230,7 +261,7 @@ public class OrderEmailService {
      */
     private static final Pattern NAME_LIKE = Pattern.compile("(?=.*\\p{L})[\\p{L}\\p{M}\\p{N}'’-]{1,30}");
 
-    private static String firstName(CustomerOrder order) {
+    static String firstName(CustomerOrder order) {
         String first = firstNameOf(order.getCustomerName());
         return first == null ? "there" : first;
     }

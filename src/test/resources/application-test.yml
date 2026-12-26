@@ -17,6 +17,8 @@ spring:
     clean-disabled: false
 
 app:
+  # No closure in the general suite, whatever today's date is; the closure tests set their own.
+  shop-closures: ""
   bootstrap:
     # The placeholder Super Admin the integration tests sign in as. Production no longer creates one by default
     # (see StaffUserSeeder), so the tests ask for it explicitly.

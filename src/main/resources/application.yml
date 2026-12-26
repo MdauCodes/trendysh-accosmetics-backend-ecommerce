@@ -44,6 +44,9 @@ spring:
       max-request-size: 26MB
 
 app:
+  # When the shops are closed (orders stay open): comma-separated from|until|reason. Order emails say so while one is
+  # current (see ShopClosures). Set SHOP_CLOSURES to empty for none.
+  shop-closures: "${SHOP_CLOSURES:2026-12-24T18:00:00+03:00|2026-12-28T07:00:00+03:00|Christmas}"
   jwt:
     # DEV DEFAULT ONLY — override with a real random secret via JWT_SECRET before
     # any non-local deployment. Must be >= 256 bits for HS256.
